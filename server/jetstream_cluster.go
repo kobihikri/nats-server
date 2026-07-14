@@ -387,7 +387,7 @@ func newUnsupportedConsumerAssignment(ca *consumerAssignment, err error) *unsupp
 			Stream:    ca.Stream,
 			Name:      ca.Name,
 			Created:   ca.Created,
-			Config:    setDynamicConsumerMetadata(ca.Config),
+			Config:    setDynamicConsumerMetadata(ca.Config, time.Time{}),
 			TimeStamp: time.Now().UTC(),
 		},
 	}
@@ -6252,7 +6252,7 @@ func (js *jetStream) processClusterCreateConsumer(oca, ca *consumerAssignment, s
 								resp.Error = NewJSConsumerCreateError(err, Unless(err))
 								s.sendAPIErrResponse(client, acc, subject, reply, _EMPTY_, s.jsonResponse(&resp))
 							} else {
-								resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info())
+								resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info(), o.streamCreated())
 								s.sendAPIResponse(client, acc, subject, reply, _EMPTY_, s.jsonResponse(&resp))
 							}
 						},
@@ -6336,13 +6336,13 @@ func (js *jetStream) processClusterCreateConsumer(oca, ca *consumerAssignment, s
 								resp.Error = NewJSConsumerInvalidResetError(err)
 								s.sendAPIErrResponse(client, acc, subject, reply, _EMPTY_, s.jsonResponse(&resp))
 							} else if canRespond {
-								resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info())
+								resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info(), o.streamCreated())
 								resp.ResetSeq = resetSeq
 								s.sendAPIResponse(client, acc, subject, reply, _EMPTY_, s.jsonResponse(&resp))
 							}
 						} else {
 							var resp = JSApiConsumerCreateResponse{ApiResponse: ApiResponse{Type: JSApiConsumerCreateResponseType}}
-							resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info())
+							resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info(), o.streamCreated())
 							s.sendAPIResponse(client, acc, subject, reply, _EMPTY_, s.jsonResponse(&resp))
 						}
 					}
@@ -7077,7 +7077,7 @@ func (js *jetStream) applyConsumerEntries(o *consumer, ce *CommittedEntry, isLea
 							a = nil
 						}
 						var resp = JSApiConsumerResetResponse{ApiResponse: ApiResponse{Type: JSApiConsumerResetResponseType}}
-						resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info())
+						resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info(), o.streamCreated())
 						resp.ResetSeq = sseq
 						s.sendInternalAccountMsg(a, reply, s.jsonResponse(&resp))
 					}
@@ -7289,12 +7289,12 @@ func (js *jetStream) processConsumerLeaderChangeWithAssignment(o *consumer, ca *
 				rresp.Error = NewJSConsumerInvalidResetError(err)
 				s.sendAPIErrResponse(client, acc, subject, reply, _EMPTY_, s.jsonResponse(&rresp))
 			} else if canRespond {
-				rresp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info())
+				rresp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info(), o.streamCreated())
 				rresp.ResetSeq = resetSeq
 				s.sendAPIResponse(client, acc, subject, reply, _EMPTY_, s.jsonResponse(&rresp))
 			}
 		} else {
-			resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.initialInfo())
+			resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.initialInfo(), o.streamCreated())
 			s.sendAPIResponse(client, acc, subject, reply, _EMPTY_, s.jsonResponse(&resp))
 		}
 		o.sendCreateAdvisory()

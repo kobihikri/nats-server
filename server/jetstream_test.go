@@ -19882,7 +19882,7 @@ func TestJetStreamUpgradeConsumerVersioning(t *testing.T) {
 				setStaticConsumerMetadata(ncfg)
 				obsReq := CreateConsumerRequest{
 					Stream: "TEST",
-					Config: *setDynamicConsumerMetadata(ncfg),
+					Config: *setDynamicConsumerMetadata(ncfg, time.Time{}),
 					Action: ActionCreate,
 				}
 				resp, err := createConsumerRequest(obsReq)
@@ -19898,7 +19898,7 @@ func TestJetStreamUpgradeConsumerVersioning(t *testing.T) {
 				}
 				resp, err := createConsumerRequest(obsReq)
 				require_NoError(t, err)
-				require_Len(t, len(resp.Config.Metadata), 3)
+				require_Len(t, len(resp.Config.Metadata), 4)
 			}
 		})
 	}

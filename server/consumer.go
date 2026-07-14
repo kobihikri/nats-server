@@ -2043,6 +2043,19 @@ func (o *consumer) setCreatedTime(created time.Time) {
 	o.mu.Unlock()
 }
 
+// streamCreated returns the time our stream was created.
+func (o *consumer) streamCreated() time.Time {
+	o.mu.RLock()
+	mset := o.mset
+	o.mu.RUnlock()
+	if mset == nil {
+		return time.Time{}
+	}
+	mset.mu.RLock()
+	defer mset.mu.RUnlock()
+	return mset.created
+}
+
 // This will check for extended interest in a subject. If we have local interest we just return
 // that, but in the absence of local interest and presence of gateways or service imports we need
 // to check those as well.
@@ -4541,7 +4554,7 @@ func (o *consumer) processResetReq(_ *subscription, c *client, a *Account, _, re
 		resp.Error = NewJSConsumerInvalidResetError(err)
 		s.sendInternalAccountMsg(a, reply, s.jsonResponse(&resp))
 	} else if canRespond {
-		resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info())
+		resp.ConsumerInfo = setDynamicConsumerInfoMetadata(o.info(), o.streamCreated())
 		resp.ResetSeq = resetSeq
 		s.sendInternalAccountMsg(a, reply, s.jsonResponse(&resp))
 	}

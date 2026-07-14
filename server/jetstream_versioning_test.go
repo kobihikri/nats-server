@@ -288,19 +288,22 @@ func TestJetStreamSetStaticConsumerMetadataRemoveDynamicFields(t *testing.T) {
 
 func TestJetStreamSetDynamicConsumerMetadata(t *testing.T) {
 	cfg := ConsumerConfig{Metadata: metadataAtLevel("0")}
-	newCfg := setDynamicConsumerMetadata(&cfg)
+	streamCreated := time.Now()
+	newCfg := setDynamicConsumerMetadata(&cfg, streamCreated)
 
 	// Only new metadata must contain dynamic fields.
 	metadata := metadataAtLevel("0")
 	require_True(t, reflect.DeepEqual(cfg.Metadata, metadata))
 	metadata[JSServerVersionMetadataKey] = VERSION
 	metadata[JSServerLevelMetadataKey] = strconv.Itoa(JSApiLevel)
+	metadata[JSStreamCreatedMetadataKey] = streamCreated.Format(time.RFC3339Nano)
 	require_True(t, reflect.DeepEqual(newCfg.Metadata, metadata))
 }
 
 func TestJetStreamSetDynamicConsumerInfoMetadata(t *testing.T) {
 	ci := ConsumerInfo{Config: &ConsumerConfig{Metadata: metadataAtLevel("0")}}
-	newCi := setDynamicConsumerInfoMetadata(&ci)
+	streamCreated := time.Now()
+	newCi := setDynamicConsumerInfoMetadata(&ci, streamCreated)
 
 	// Configs should not equal, as that would mean we've overwritten the original ConsumerInfo.
 	require_False(t, reflect.DeepEqual(ci, newCi))
@@ -310,6 +313,7 @@ func TestJetStreamSetDynamicConsumerInfoMetadata(t *testing.T) {
 	require_True(t, reflect.DeepEqual(ci.Config.Metadata, metadata))
 	metadata[JSServerVersionMetadataKey] = VERSION
 	metadata[JSServerLevelMetadataKey] = strconv.Itoa(JSApiLevel)
+	metadata[JSStreamCreatedMetadataKey] = streamCreated.Format(time.RFC3339Nano)
 	require_True(t, reflect.DeepEqual(newCi.Config.Metadata, metadata))
 }
 

@@ -13,7 +13,10 @@
 
 package server
 
-import "strconv"
+import (
+	"strconv"
+	"time"
+)
 
 const (
 	// JSApiLevel is the maximum supported JetStream API level for this server.
@@ -22,6 +25,7 @@ const (
 	JSRequiredLevelMetadataKey = "_nats.req.level"
 	JSServerVersionMetadataKey = "_nats.ver"
 	JSServerLevelMetadataKey   = "_nats.level"
+	JSStreamCreatedMetadataKey = "_nats.stream.created"
 )
 
 // getRequiredApiLevel returns the required API level for the JetStream asset.
@@ -172,7 +176,7 @@ func setStaticConsumerMetadata(cfg *ConsumerConfig) {
 }
 
 // setDynamicConsumerMetadata adds dynamic fields into the (copied) metadata.
-func setDynamicConsumerMetadata(cfg *ConsumerConfig) *ConsumerConfig {
+func setDynamicConsumerMetadata(cfg *ConsumerConfig, streamCreated time.Time) *ConsumerConfig {
 	var newCfg ConsumerConfig
 	if cfg != nil {
 		newCfg = *cfg
@@ -185,17 +189,20 @@ func setDynamicConsumerMetadata(cfg *ConsumerConfig) *ConsumerConfig {
 	}
 	newCfg.Metadata[JSServerVersionMetadataKey] = VERSION
 	newCfg.Metadata[JSServerLevelMetadataKey] = strconv.Itoa(JSApiLevel)
+	if !streamCreated.IsZero() {
+		newCfg.Metadata[JSStreamCreatedMetadataKey] = streamCreated.Format(time.RFC3339Nano)
+	}
 	return &newCfg
 }
 
 // setDynamicConsumerInfoMetadata adds dynamic fields into the (copied) metadata.
-func setDynamicConsumerInfoMetadata(info *ConsumerInfo) *ConsumerInfo {
+func setDynamicConsumerInfoMetadata(info *ConsumerInfo, streamCreated time.Time) *ConsumerInfo {
 	if info == nil {
 		return nil
 	}
 
 	newInfo := *info
-	cfg := setDynamicConsumerMetadata(info.Config)
+	cfg := setDynamicConsumerMetadata(info.Config, streamCreated)
 	newInfo.Config = cfg
 	return &newInfo
 }
@@ -233,6 +240,7 @@ func setOrDeleteInConsumerMetadata(cfg *ConsumerConfig, prevCfg *ConsumerConfig,
 func deleteDynamicMetadata(metadata map[string]string) {
 	delete(metadata, JSServerVersionMetadataKey)
 	delete(metadata, JSServerLevelMetadataKey)
+	delete(metadata, JSStreamCreatedMetadataKey)
 }
 
 // errorOnRequiredApiLevel returns whether a request should be rejected based on the JSRequiredApiLevel header.
