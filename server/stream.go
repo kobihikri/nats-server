@@ -3965,6 +3965,7 @@ func (mset *stream) trySetupSourceConsumer(iname string, seq uint64, startTime t
 	}
 
 	// If starting, check any configs.
+	// TODO: Can we instead set `seq=1` if si.rcrt to simplify?
 	if si.rcrt {
 		// The source stream was deleted and recreated, we must start from the beginning of the new
 		// stream. Our own state does not apply to it, only honor the configured start options (if any).
@@ -4818,7 +4819,7 @@ func (mset *stream) startingSequenceForSources() {
 	}
 	refreshSublist()
 
-	update := func(iName string, seq uint64) {
+	update := func(iName string, seq uint64, lts int64) {
 		// Only update active in case we have older ones in here that got configured out.
 		if si := mset.sources[iName]; si != nil {
 			if _, ok := seqs[iName]; !ok {
@@ -4848,11 +4849,11 @@ func (mset *stream) startingSequenceForSources() {
 		if iName == _EMPTY_ { // Pre-2.10 message header means it's a match for any source using that stream name
 			for _, ssi := range mset.cfg.Sources {
 				if streamName == ssi.Name || (ssi.External != nil && streamName == ssi.Name+":"+getHash(ssi.External.ApiPrefix)) {
-					update(ssi.iname, sseq)
+					update(ssi.iname, sseq, sm.ts)
 				}
 			}
 		} else {
-			update(iName, sseq)
+			update(iName, sseq, sm.ts)
 		}
 		if len(seqs) == expected {
 			return

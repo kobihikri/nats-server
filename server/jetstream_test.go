@@ -24917,15 +24917,15 @@ func TestJetStreamSourceStreamRecreated(t *testing.T) {
 			}
 			publish := func(n int) {
 				t.Helper()
-				for i := 0; i < n; i++ {
+				for range n {
 					_, err := js.Publish("foo", nil)
 					require_NoError(t, err)
 				}
 			}
 			checkSourced := func(msgs uint64) {
 				t.Helper()
-				checkFor(t, 60*time.Second, 100*time.Millisecond, func() error {
-					si, err := js.StreamInfo("SOURCER")
+				checkFor(t, 2*time.Second, 100*time.Millisecond, func() error {
+					si, err := js.StreamInfo("SOURCE")
 					if err != nil {
 						return err
 					}
@@ -24939,7 +24939,7 @@ func TestJetStreamSourceStreamRecreated(t *testing.T) {
 			// Note sourcing consumers are not reported through the consumer list APIs.
 			waitForSourceConsumer := func() {
 				t.Helper()
-				checkFor(t, 60*time.Second, 100*time.Millisecond, func() error {
+				checkFor(t, 2*time.Second, 100*time.Millisecond, func() error {
 					mset, err := s.globalAccount().lookupStream("ORIGIN")
 					if err != nil {
 						return err
@@ -24953,9 +24953,11 @@ func TestJetStreamSourceStreamRecreated(t *testing.T) {
 
 			addOrigin()
 			_, err := js.AddStream(&nats.StreamConfig{
-				Name:    "SOURCER",
+				Name:    "SOURCE",
 				Sources: []*nats.StreamSource{{Name: "ORIGIN"}},
 			})
+			require_NoError(t, err)
+			mset, err := s.globalAccount().lookupStream("SOURCE")
 			require_NoError(t, err)
 			waitForSourceConsumer()
 
@@ -24965,6 +24967,7 @@ func TestJetStreamSourceStreamRecreated(t *testing.T) {
 			// Delete and recreate the source stream, its sequences start from scratch.
 			require_NoError(t, js.DeleteStream("ORIGIN"))
 			addOrigin()
+			mset.setupSourceConsumers()
 			waitForSourceConsumer()
 
 			// Sourcing must pick back up, instead of waiting for the source stream

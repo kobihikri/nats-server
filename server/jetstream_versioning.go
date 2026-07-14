@@ -190,7 +190,7 @@ func setDynamicConsumerMetadata(cfg *ConsumerConfig, streamCreated time.Time) *C
 	newCfg.Metadata[JSServerVersionMetadataKey] = VERSION
 	newCfg.Metadata[JSServerLevelMetadataKey] = strconv.Itoa(JSApiLevel)
 	if !streamCreated.IsZero() {
-		newCfg.Metadata[JSStreamCreatedMetadataKey] = streamCreated.Format(time.RFC3339Nano)
+		newCfg.Metadata[JSStreamCreatedMetadataKey] = streamCreated.UTC().Format(time.RFC3339Nano)
 	}
 	return &newCfg
 }

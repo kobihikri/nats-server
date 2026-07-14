@@ -3446,21 +3446,6 @@ func (o *consumer) info() *ConsumerInfo {
 	return o.infoWithSnap(false)
 }
 
-// streamCreated returns the time our stream was created, if known.
-// It is reported as dynamic metadata on consumer create/reset responses, which allows
-// a sourcing/mirroring stream to detect its origin stream was deleted and recreated.
-func (o *consumer) streamCreated() time.Time {
-	o.mu.RLock()
-	mset := o.mset
-	o.mu.RUnlock()
-	if mset == nil {
-		return time.Time{}
-	}
-	mset.mu.RLock()
-	defer mset.mu.RUnlock()
-	return mset.created
-}
-
 func (o *consumer) infoWithSnap(snap bool) *ConsumerInfo {
 	return o.infoWithSnapAndReply(snap, _EMPTY_)
 }
