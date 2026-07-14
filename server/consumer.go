@@ -3446,6 +3446,21 @@ func (o *consumer) info() *ConsumerInfo {
 	return o.infoWithSnap(false)
 }
 
+// streamCreated returns the time our stream was created, if known.
+// It is reported as dynamic metadata on consumer create/reset responses, which allows
+// a sourcing/mirroring stream to detect its origin stream was deleted and recreated.
+func (o *consumer) streamCreated() time.Time {
+	o.mu.RLock()
+	mset := o.mset
+	o.mu.RUnlock()
+	if mset == nil {
+		return time.Time{}
+	}
+	mset.mu.RLock()
+	defer mset.mu.RUnlock()
+	return mset.created
+}
+
 func (o *consumer) infoWithSnap(snap bool) *ConsumerInfo {
 	return o.infoWithSnapAndReply(snap, _EMPTY_)
 }
@@ -6310,11 +6325,13 @@ func (o *consumer) selectStartingSeqNo() error {
 			o.sseq = o.cfg.OptStartSeq
 		}
 
-		if state.FirstSeq == 0 && (o.cfg.Direct || o.cfg.OptStartSeq == 0) {
+		// Mirroring/sourcing consumers are Direct, unless they were upgraded to be durable, so check both.
+		mirroringOrSourcing := o.cfg.Direct || o.cfg.Sourcing
+		if state.FirstSeq == 0 && (mirroringOrSourcing || o.cfg.OptStartSeq == 0) {
 			// If the stream is empty, deliver only new.
 			// But only if mirroring/sourcing, or start seq is unset, otherwise need to respect provided value.
 			o.sseq = 1
-		} else if o.sseq > state.LastSeq && (o.cfg.Direct || o.cfg.OptStartSeq == 0) {
+		} else if o.sseq > state.LastSeq && (mirroringOrSourcing || o.cfg.OptStartSeq == 0) {
 			// If selected sequence is in the future, clamp back down.
 			// But only if mirroring/sourcing, or start seq is unset, otherwise need to respect provided value.
 			o.sseq = state.LastSeq + 1

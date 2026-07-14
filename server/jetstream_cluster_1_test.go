@@ -9284,6 +9284,7 @@ func TestJetStreamClusterUpgradeConsumerVersioning(t *testing.T) {
 				}
 				resp, err := createConsumerRequest(obsReq)
 				require_NoError(t, err)
+				// Required API level, server version, server API level and the stream's created timestamp.
 				require_Len(t, len(resp.Config.Metadata), 4)
 			}
 		})

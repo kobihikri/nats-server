@@ -207,6 +207,16 @@ func setDynamicConsumerInfoMetadata(info *ConsumerInfo, streamCreated time.Time)
 	return &newInfo
 }
 
+// getStreamCreated returns the stream's created timestamp from the metadata, if available.
+func getStreamCreated(metadata map[string]string) time.Time {
+	if c, ok := metadata[JSStreamCreatedMetadataKey]; ok && c != _EMPTY_ {
+		if created, err := time.Parse(time.RFC3339Nano, c); err == nil {
+			return created
+		}
+	}
+	return time.Time{}
+}
+
 // copyConsumerMetadata copies versioning fields from metadata of prevCfg into cfg.
 // Removes versioning fields if no previous metadata, updates if set, and removes fields if it doesn't exist in prevCfg.
 // Any dynamic metadata is removed, it must not be stored and only be added for responses.

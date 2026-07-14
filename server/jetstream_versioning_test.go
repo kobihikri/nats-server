@@ -278,6 +278,7 @@ func TestJetStreamSetStaticConsumerMetadataRemoveDynamicFields(t *testing.T) {
 		return map[string]string{
 			JSServerVersionMetadataKey: "dynamic-version",
 			JSServerLevelMetadataKey:   "dynamic-version",
+			JSStreamCreatedMetadataKey: "dynamic-created",
 		}
 	}
 
@@ -287,23 +288,38 @@ func TestJetStreamSetStaticConsumerMetadataRemoveDynamicFields(t *testing.T) {
 }
 
 func TestJetStreamSetDynamicConsumerMetadata(t *testing.T) {
-	cfg := ConsumerConfig{Metadata: metadataAtLevel("0")}
-	streamCreated := time.Now()
-	newCfg := setDynamicConsumerMetadata(&cfg, streamCreated)
+	created := time.Date(2026, 7, 14, 12, 0, 0, 123456789, time.UTC)
+	for _, test := range []struct {
+		desc          string
+		streamCreated time.Time
+	}{
+		{desc: "StreamCreatedUnknown"},
+		{desc: "StreamCreated", streamCreated: created},
+	} {
+		t.Run(test.desc, func(t *testing.T) {
+			cfg := ConsumerConfig{Metadata: metadataAtLevel("0")}
+			newCfg := setDynamicConsumerMetadata(&cfg, test.streamCreated)
 
-	// Only new metadata must contain dynamic fields.
-	metadata := metadataAtLevel("0")
-	require_True(t, reflect.DeepEqual(cfg.Metadata, metadata))
-	metadata[JSServerVersionMetadataKey] = VERSION
-	metadata[JSServerLevelMetadataKey] = strconv.Itoa(JSApiLevel)
-	metadata[JSStreamCreatedMetadataKey] = streamCreated.Format(time.RFC3339Nano)
-	require_True(t, reflect.DeepEqual(newCfg.Metadata, metadata))
+			// Only new metadata must contain dynamic fields.
+			metadata := metadataAtLevel("0")
+			require_True(t, reflect.DeepEqual(cfg.Metadata, metadata))
+			metadata[JSServerVersionMetadataKey] = VERSION
+			metadata[JSServerLevelMetadataKey] = strconv.Itoa(JSApiLevel)
+			if !test.streamCreated.IsZero() {
+				metadata[JSStreamCreatedMetadataKey] = "2026-07-14T12:00:00.123456789Z"
+			}
+			require_True(t, reflect.DeepEqual(newCfg.Metadata, metadata))
+
+			// Must be able to round-trip the stream's created timestamp.
+			require_True(t, getStreamCreated(newCfg.Metadata).Equal(test.streamCreated))
+		})
+	}
 }
 
 func TestJetStreamSetDynamicConsumerInfoMetadata(t *testing.T) {
+	created := time.Date(2026, 7, 14, 12, 0, 0, 123456789, time.UTC)
 	ci := ConsumerInfo{Config: &ConsumerConfig{Metadata: metadataAtLevel("0")}}
-	streamCreated := time.Now()
-	newCi := setDynamicConsumerInfoMetadata(&ci, streamCreated)
+	newCi := setDynamicConsumerInfoMetadata(&ci, created)
 
 	// Configs should not equal, as that would mean we've overwritten the original ConsumerInfo.
 	require_False(t, reflect.DeepEqual(ci, newCi))
@@ -313,7 +329,7 @@ func TestJetStreamSetDynamicConsumerInfoMetadata(t *testing.T) {
 	require_True(t, reflect.DeepEqual(ci.Config.Metadata, metadata))
 	metadata[JSServerVersionMetadataKey] = VERSION
 	metadata[JSServerLevelMetadataKey] = strconv.Itoa(JSApiLevel)
-	metadata[JSStreamCreatedMetadataKey] = streamCreated.Format(time.RFC3339Nano)
+	metadata[JSStreamCreatedMetadataKey] = "2026-07-14T12:00:00.123456789Z"
 	require_True(t, reflect.DeepEqual(newCi.Config.Metadata, metadata))
 }
 

@@ -19898,6 +19898,7 @@ func TestJetStreamUpgradeConsumerVersioning(t *testing.T) {
 				}
 				resp, err := createConsumerRequest(obsReq)
 				require_NoError(t, err)
+				// Required API level, server version, server API level and the stream's created timestamp.
 				require_Len(t, len(resp.Config.Metadata), 4)
 			}
 		})
@@ -24863,4 +24864,113 @@ func TestJetStreamStreamSubjectsOverlapDataRace(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+func TestJetStreamConsumerCreateResponseStreamCreatedMetadata(t *testing.T) {
+	s := RunBasicJetStreamServer(t)
+	defer s.Shutdown()
+
+	nc, js := jsClientConnect(t, s)
+	defer nc.Close()
+
+	si, err := js.AddStream(&nats.StreamConfig{Name: "TEST", Subjects: []string{"foo"}})
+	require_NoError(t, err)
+
+	// The stream's created timestamp must be reported as dynamic metadata on the
+	// consumer create response, it must not be stored as part of the consumer's config.
+	ci, err := js.AddConsumer("TEST", &nats.ConsumerConfig{Durable: "CONSUMER", AckPolicy: nats.AckExplicitPolicy})
+	require_NoError(t, err)
+	require_Equal(t, ci.Config.Metadata[JSStreamCreatedMetadataKey], si.Created.UTC().Format(time.RFC3339Nano))
+
+	mset, err := s.globalAccount().lookupStream("TEST")
+	require_NoError(t, err)
+	o := mset.lookupConsumer("CONSUMER")
+	require_NotNil(t, o)
+	o.mu.RLock()
+	_, ok := o.cfg.Metadata[JSStreamCreatedMetadataKey]
+	o.mu.RUnlock()
+	require_False(t, ok)
+
+	// Must also be reported for consumer info.
+	ci, err = js.ConsumerInfo("TEST", "CONSUMER")
+	require_NoError(t, err)
+	require_Equal(t, ci.Config.Metadata[JSStreamCreatedMetadataKey], si.Created.UTC().Format(time.RFC3339Nano))
+}
+
+func TestJetStreamSourceStreamRecreated(t *testing.T) {
+	for _, retention := range []nats.RetentionPolicy{nats.LimitsPolicy, nats.InterestPolicy} {
+		t.Run(retention.String(), func(t *testing.T) {
+			s := RunBasicJetStreamServer(t)
+			defer s.Shutdown()
+
+			nc, js := jsClientConnect(t, s)
+			defer nc.Close()
+
+			addOrigin := func() {
+				t.Helper()
+				_, err := js.AddStream(&nats.StreamConfig{
+					Name:      "ORIGIN",
+					Subjects:  []string{"foo"},
+					Retention: retention,
+				})
+				require_NoError(t, err)
+			}
+			publish := func(n int) {
+				t.Helper()
+				for i := 0; i < n; i++ {
+					_, err := js.Publish("foo", nil)
+					require_NoError(t, err)
+				}
+			}
+			checkSourced := func(msgs uint64) {
+				t.Helper()
+				checkFor(t, 60*time.Second, 100*time.Millisecond, func() error {
+					si, err := js.StreamInfo("SOURCER")
+					if err != nil {
+						return err
+					}
+					if si.State.Msgs != msgs {
+						return fmt.Errorf("expected %d msgs, got %d", msgs, si.State.Msgs)
+					}
+					return nil
+				})
+			}
+			// An interest-based source stream only retains messages if our sourcing consumer exists.
+			// Note sourcing consumers are not reported through the consumer list APIs.
+			waitForSourceConsumer := func() {
+				t.Helper()
+				checkFor(t, 60*time.Second, 100*time.Millisecond, func() error {
+					mset, err := s.globalAccount().lookupStream("ORIGIN")
+					if err != nil {
+						return err
+					}
+					if mset.numConsumers() == 0 {
+						return errors.New("no sourcing consumer yet")
+					}
+					return nil
+				})
+			}
+
+			addOrigin()
+			_, err := js.AddStream(&nats.StreamConfig{
+				Name:    "SOURCER",
+				Sources: []*nats.StreamSource{{Name: "ORIGIN"}},
+			})
+			require_NoError(t, err)
+			waitForSourceConsumer()
+
+			publish(10)
+			checkSourced(10)
+
+			// Delete and recreate the source stream, its sequences start from scratch.
+			require_NoError(t, js.DeleteStream("ORIGIN"))
+			addOrigin()
+			waitForSourceConsumer()
+
+			// Sourcing must pick back up, instead of waiting for the source stream
+			// to reach the sequence we had sourced up to before.
+			publish(5)
+			checkSourced(15)
+		})
+	}
 }

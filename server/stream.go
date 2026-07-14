@@ -604,6 +604,7 @@ type sourceInfo struct {
 	msgs  *ipQueue[*inMsg]    // Intra-process queue for incoming messages.
 	sseq  uint64              // Last stream message sequence number seen from the source.
 	dseq  uint64              // Last delivery (i.e. consumer's) sequence number.
+	lts   int64               // Timestamp of the last message we stored for this source, zero if unknown.
 	lag   uint64              // 0 or number of messages pending (as last reported by the consumer) - 1.
 	err   *ApiError           // The API error that caused the last consumer setup to fail.
 	fails int                 // The number of times trying to setup the consumer failed.
@@ -611,6 +612,7 @@ type sourceInfo struct {
 	lreq  time.Time           // The last time setupMirrorConsumer/setupSourceConsumer was called.
 	qch   chan struct{}       // Quit channel.
 	sip   bool                // Setup in progress.
+	rcrt  bool                // The source stream was recreated, must start from the beginning of the new stream.
 	wg    sync.WaitGroup      // WaitGroup for the consumer's go routine.
 	sf    string              // The subject filter.
 	sfs   []string            // The subject filters.
@@ -3963,7 +3965,17 @@ func (mset *stream) trySetupSourceConsumer(iname string, seq uint64, startTime t
 	}
 
 	// If starting, check any configs.
-	if !startTime.IsZero() && seq > 1 {
+	if si.rcrt {
+		// The source stream was deleted and recreated, we must start from the beginning of the new
+		// stream. Our own state does not apply to it, only honor the configured start options (if any).
+		if ssi.OptStartSeq > 0 {
+			req.Config.OptStartSeq = ssi.OptStartSeq
+			req.Config.DeliverPolicy = DeliverByStartSequence
+		} else if ssi.OptStartTime != nil {
+			req.Config.OptStartTime = ssi.OptStartTime
+			req.Config.DeliverPolicy = DeliverByStartTime
+		}
+	} else if !startTime.IsZero() && seq > 1 {
 		req.Config.OptStartTime = &startTime
 		req.Config.DeliverPolicy = DeliverByStartTime
 	} else if seq <= 1 {
@@ -4139,6 +4151,28 @@ func (mset *stream) trySetupSourceConsumer(iname string, seq uint64, startTime t
 				if durableDeliverSubject != _EMPTY_ && ccr.ConsumerInfo.Config.AckPolicy != AckFlowControl {
 					mset.unsubscribe(crSub)
 					si.err = NewJSSourceConsumerRequiresAckFCError()
+					retry = true
+					mset.mu.Unlock()
+					return
+				}
+
+				// Normally our source sequence never goes backward, but the source stream could have been
+				// deleted and recreated. We detect that here: the consumer starts at a lower sequence than
+				// what we've sourced before, and the source stream was created after the last message we
+				// stored for it. Only then do we know it's a new stream and we can start sourcing it again.
+				if si.rcrt {
+					// We've requested a consumer that starts at the beginning of the recreated stream.
+					// Note a durable sourcing consumer could have been created for us in the meantime, in
+					// which case our deliver policy is ignored and we continue from where that consumer is.
+					si.sseq, si.dseq, si.lts, si.rcrt = 0, 0, 0, false
+				} else if si.sseq > 0 && si.lts > 0 && ccr.ConsumerInfo.Delivered.Stream < si.sseq &&
+					getStreamCreated(ccr.ConsumerInfo.Config.Metadata).After(time.Unix(0, si.lts)) {
+					mset.srv.Warnf("JetStream source stream %q for stream '%s > %s' was recreated, sourcing from the beginning",
+						si.name, mset.acc.Name, mset.cfg.Name)
+					// Recreate the consumer, the one we've just created is bound to the sequence we
+					// requested, which is based on the sequences of the previous stream.
+					mset.unsubscribe(crSub)
+					si.rcrt = true
 					retry = true
 					mset.mu.Unlock()
 					return
@@ -4409,6 +4443,9 @@ func (mset *stream) processInboundSourceMsg(si *sourceInfo, m *inMsg) bool {
 	} else {
 		si.lag = pending - 1
 	}
+	// Remember when we last stored a message for this source, it's used to detect
+	// if the source stream is deleted and recreated later on.
+	si.lts = time.Now().UnixNano()
 	node := mset.node
 	mset.mu.Unlock()
 
@@ -4654,6 +4691,7 @@ func (mset *stream) setStartingSequenceForSources(iNames map[string]struct{}) {
 			si := mset.sources[indexName]
 			si.sseq = sseq
 			si.dseq = 0
+			si.lts = sm.ts
 			delete(iNames, indexName)
 			refreshSublist()
 		} else if indexName == _EMPTY_ && streamName != _EMPTY_ {
@@ -4663,6 +4701,7 @@ func (mset *stream) setStartingSequenceForSources(iNames map[string]struct{}) {
 					(mset.streamSource(iName).External != nil && streamName == si.name+":"+getHash(mset.streamSource(iName).External.ApiPrefix)) {
 					si.sseq = sseq
 					si.dseq = 0
+					si.lts = sm.ts
 					delete(iNames, iName)
 					refreshSublist()
 					break
