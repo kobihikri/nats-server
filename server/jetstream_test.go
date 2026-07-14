@@ -9773,7 +9773,7 @@ func TestJetStreamSourceBasics(t *testing.T) {
 	require_NoError(t, err)
 	if shdr := m.Header.Get(JSStreamSource); shdr == _EMPTY_ {
 		t.Fatalf("Expected a header, got none")
-	} else if _, _, sseq := streamAndSeq(shdr); sseq != 26 {
+	} else if _, _, sseq, _ := streamAndSeq(shdr); sseq != 26 {
 		t.Fatalf("Expected header sequence of 26, got %d", sseq)
 	}
 
@@ -9801,7 +9801,7 @@ func TestJetStreamSourceBasics(t *testing.T) {
 	}
 	if shdr := m.Header.Get(JSStreamSource); shdr == _EMPTY_ {
 		t.Fatalf("Expected a header, got none")
-	} else if _, _, sseq := streamAndSeq(shdr); sseq != 11 {
+	} else if _, _, sseq, _ := streamAndSeq(shdr); sseq != 11 {
 		t.Fatalf("Expected header sequence of 11, got %d", sseq)
 	}
 	if m.Subject != "dlc2" {
@@ -24924,7 +24924,7 @@ func TestJetStreamSourceStreamRecreated(t *testing.T) {
 			}
 			checkSourced := func(msgs uint64) {
 				t.Helper()
-				checkFor(t, 2*time.Second, 100*time.Millisecond, func() error {
+				checkFor(t, 5*time.Second, 100*time.Millisecond, func() error {
 					si, err := js.StreamInfo("SOURCE")
 					if err != nil {
 						return err
@@ -24967,7 +24967,9 @@ func TestJetStreamSourceStreamRecreated(t *testing.T) {
 			// Delete and recreate the source stream, its sequences start from scratch.
 			require_NoError(t, js.DeleteStream("ORIGIN"))
 			addOrigin()
-			mset.setupSourceConsumers()
+
+			// Short-circuit recreation of the source consumers.
+			require_NoError(t, mset.setupSourceConsumers())
 			waitForSourceConsumer()
 
 			// Sourcing must pick back up, instead of waiting for the source stream

@@ -596,15 +596,15 @@ type msgCounterRunningTotal struct {
 }
 
 type sourceInfo struct {
-	name  string        // The name of the stream being sourced.
-	iname string        // The unique index name of this particular source.
-	cname string        // The name of the current consumer for this source.
-	sub   *subscription // The subscription to the consumer.
+	name     string        // The name of the stream being sourced.
+	iname    string        // The unique index name of this particular source.
+	cname    string        // The name of the current consumer for this source.
+	identity string        // The identity of this source, a recreated stream results in a different identity.
+	sub      *subscription // The subscription to the consumer.
 
 	msgs  *ipQueue[*inMsg]    // Intra-process queue for incoming messages.
 	sseq  uint64              // Last stream message sequence number seen from the source.
 	dseq  uint64              // Last delivery (i.e. consumer's) sequence number.
-	lts   int64               // Timestamp of the last message we stored for this source, zero if unknown.
 	lag   uint64              // 0 or number of messages pending (as last reported by the consumer) - 1.
 	err   *ApiError           // The API error that caused the last consumer setup to fail.
 	fails int                 // The number of times trying to setup the consumer failed.
@@ -4091,7 +4091,9 @@ func (mset *stream) trySetupSourceConsumer(iname string, seq uint64, startTime t
 				// If we need to retry, schedule now
 				// If sub is not nil means we re-established somewhere else so do not re-attempt here.
 				if retry && si.sub == nil {
-					si.fails++
+					if si.err != nil {
+						si.fails++
+					}
 					// Cancel here since we can not do anything with this consumer at this point.
 					mset.cancelSourceInfo(si)
 					mset.setupSourceConsumer(iname, seq, startTime)
@@ -4157,23 +4159,20 @@ func (mset *stream) trySetupSourceConsumer(iname string, seq uint64, startTime t
 					return
 				}
 
-				// Normally our source sequence never goes backward, but the source stream could have been
-				// deleted and recreated. We detect that here: the consumer starts at a lower sequence than
-				// what we've sourced before, and the source stream was created after the last message we
-				// stored for it. Only then do we know it's a new stream and we can start sourcing it again.
-				if si.rcrt {
-					// We've requested a consumer that starts at the beginning of the recreated stream.
-					// Note a durable sourcing consumer could have been created for us in the meantime, in
-					// which case our deliver policy is ignored and we continue from where that consumer is.
-					si.sseq, si.dseq, si.lts, si.rcrt = 0, 0, 0, false
-				} else if si.sseq > 0 && si.lts > 0 && ccr.ConsumerInfo.Delivered.Stream < si.sseq &&
-					getStreamCreated(ccr.ConsumerInfo.Config.Metadata).After(time.Unix(0, si.lts)) {
+				var identity string
+				if created, ok := ccr.ConsumerInfo.Config.Metadata[JSStreamCreatedMetadataKey]; ok {
+					identity = getHash(created)
+				}
+				identityMismatch := si.identity != _EMPTY_ && si.identity != identity
+				si.identity = identity
+
+				if identityMismatch {
 					mset.srv.Warnf("JetStream source stream %q for stream '%s > %s' was recreated, sourcing from the beginning",
 						si.name, mset.acc.Name, mset.cfg.Name)
 					// Recreate the consumer, the one we've just created is bound to the sequence we
 					// requested, which is based on the sequences of the previous stream.
 					mset.unsubscribe(crSub)
-					si.rcrt = true
+					seq, si.sseq, si.dseq = 0, 0, 0
 					retry = true
 					mset.mu.Unlock()
 					return
@@ -4444,9 +4443,6 @@ func (mset *stream) processInboundSourceMsg(si *sourceInfo, m *inMsg) bool {
 	} else {
 		si.lag = pending - 1
 	}
-	// Remember when we last stored a message for this source, it's used to detect
-	// if the source stream is deleted and recreated later on.
-	si.lts = time.Now().UnixNano()
 	node := mset.node
 	mset.mu.Unlock()
 
@@ -4557,6 +4553,10 @@ func (si *sourceInfo) genSourceHeader(orig, reply string) string {
 	b.WriteString(iNameParts[2])
 	b.WriteByte(' ')
 	b.WriteString(orig)
+	if si.identity != _EMPTY_ {
+		b.WriteByte(' ')
+		b.WriteString(si.identity)
+	}
 	return b.String()
 }
 
@@ -4601,22 +4601,31 @@ func consumerFromAckReply(reply string) string {
 
 // Extract the stream name, the source index name and the message sequence number from the source header.
 // Uses the filter and transform arguments to provide backwards compatibility
-func streamAndSeq(shdr string) (string, string, uint64) {
+func streamAndSeq(shdr string) (string, string, uint64, string) {
 	if strings.HasPrefix(shdr, jsAckPre) {
-		return streamAndSeqFromAckReply(shdr)
+		streamName, iname, seq := streamAndSeqFromAckReply(shdr)
+		return streamName, iname, seq, _EMPTY_
 	}
 	// New version which is stream index name <SPC> sequence
 	fields := strings.Split(shdr, " ")
 	nFields := len(fields)
 
 	if nFields != 2 && nFields <= 3 {
-		return _EMPTY_, _EMPTY_, 0
+		return _EMPTY_, _EMPTY_, 0, _EMPTY_
 	}
 
+	streamName := fields[0]
 	if nFields >= 4 {
-		return fields[0], strings.Join([]string{fields[0], fields[2], fields[3]}, " "), uint64(parseAckReplyNum(fields[1]))
+		iname := strings.Join([]string{fields[0], fields[2], fields[3]}, " ")
+		seq := uint64(parseAckReplyNum(fields[1]))
+		var identity string
+		if nFields >= 6 {
+			identity = fields[5]
+		}
+		return streamName, iname, seq, identity
 	} else {
-		return fields[0], _EMPTY_, uint64(parseAckReplyNum(fields[1]))
+		seq := uint64(parseAckReplyNum(fields[1]))
+		return streamName, _EMPTY_, seq, _EMPTY_
 	}
 
 }
@@ -4687,12 +4696,12 @@ func (mset *stream) setStartingSequenceForSources(iNames map[string]struct{}) {
 			continue
 		}
 
-		streamName, indexName, sseq := streamAndSeq(bytesToString(ss))
+		streamName, indexName, sseq, identity := streamAndSeq(bytesToString(ss))
 		if _, ok := iNames[indexName]; ok {
 			si := mset.sources[indexName]
 			si.sseq = sseq
 			si.dseq = 0
-			si.lts = sm.ts
+			si.identity = identity
 			delete(iNames, indexName)
 			refreshSublist()
 		} else if indexName == _EMPTY_ && streamName != _EMPTY_ {
@@ -4702,7 +4711,7 @@ func (mset *stream) setStartingSequenceForSources(iNames map[string]struct{}) {
 					(mset.streamSource(iName).External != nil && streamName == si.name+":"+getHash(mset.streamSource(iName).External.ApiPrefix)) {
 					si.sseq = sseq
 					si.dseq = 0
-					si.lts = sm.ts
+					si.identity = _EMPTY_
 					delete(iNames, iName)
 					refreshSublist()
 					break
@@ -4768,24 +4777,6 @@ func (mset *stream) startingSequenceForSources() {
 		return
 	}
 
-	// For short circuiting return.
-	expected := len(mset.cfg.Sources)
-	seqs := make(map[string]uint64)
-
-	// Stamp our si seq records on the way out.
-	defer func() {
-		for sname, seq := range seqs {
-			// Ignore if not set.
-			if seq == 0 {
-				continue
-			}
-			if si := mset.sources[sname]; si != nil {
-				si.sseq = seq
-				si.dseq = 0
-			}
-		}
-	}()
-
 	// Generate a list of sources and, from that, a sublist that contains
 	// the interested filters (including transforms). As we figure out the
 	// starting sequence for each source, we will eliminate the source from
@@ -4819,14 +4810,14 @@ func (mset *stream) startingSequenceForSources() {
 	}
 	refreshSublist()
 
-	update := func(iName string, seq uint64, lts int64) {
+	update := func(iName string, seq uint64, identity string) {
 		// Only update active in case we have older ones in here that got configured out.
 		if si := mset.sources[iName]; si != nil {
-			if _, ok := seqs[iName]; !ok {
-				seqs[iName] = seq
-				delete(sources, iName)
-				refreshSublist()
-			}
+			si.sseq = seq
+			si.dseq = 0
+			si.identity = identity
+			delete(sources, iName)
+			refreshSublist()
 		}
 	}
 
@@ -4845,17 +4836,17 @@ func (mset *stream) startingSequenceForSources() {
 			continue
 		}
 
-		streamName, iName, sseq := streamAndSeq(bytesToString(ss))
+		streamName, iName, sseq, identity := streamAndSeq(bytesToString(ss))
 		if iName == _EMPTY_ { // Pre-2.10 message header means it's a match for any source using that stream name
 			for _, ssi := range mset.cfg.Sources {
 				if streamName == ssi.Name || (ssi.External != nil && streamName == ssi.Name+":"+getHash(ssi.External.ApiPrefix)) {
-					update(ssi.iname, sseq, sm.ts)
+					update(ssi.iname, sseq, _EMPTY_)
 				}
 			}
 		} else {
-			update(iName, sseq, sm.ts)
+			update(iName, sseq, identity)
 		}
-		if len(seqs) == expected {
+		if len(sources) == 0 {
 			return
 		}
 	}
